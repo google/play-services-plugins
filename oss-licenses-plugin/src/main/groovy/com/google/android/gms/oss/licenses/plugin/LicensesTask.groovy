@@ -17,6 +17,7 @@
 package com.google.android.gms.oss.licenses.plugin
 
 import groovy.json.JsonSlurper
+import groovy.transform.PackageScope
 import groovy.xml.XmlSlurper
 import org.gradle.api.DefaultTask
 import org.gradle.api.file.DirectoryProperty
@@ -324,17 +325,22 @@ abstract class LicensesTask extends DefaultTask {
 
     protected void addLicensesFromPom(Map<String, File> pomMap, ArtifactInfo artifactInfo) {
         File pomFile = pomMap.get(artifactInfo.toString())
-        addLicensesFromPom(pomFile, artifactInfo.group, artifactInfo.name)
+        addLicensesFromPom(pomFile, artifactInfo.group, artifactInfo.name, pomMap)
     }
 
     protected void addLicensesFromPom(File pomFile, String group, String name) {
+        addLicensesFromPom(pomFile, group, name, [:])
+    }
+
+    protected void addLicensesFromPom(File pomFile, String group, String name, Map<String, File> pomMap) {
         if (pomFile == null || !pomFile.exists()) {
             logger.info("POM file $pomFile for $group:$name does not exist. This is expected for some libraries from androidx and org.jetbrains")
             return
         }
 
         def rootNode = new XmlSlurper().parse(pomFile)
-        if (rootNode.licenses.size() == 0) {
+        def licensesNode = findLicensesNode(rootNode, pomMap)
+        if (licensesNode == null) {
             return
         }
 
@@ -343,8 +349,8 @@ abstract class LicensesTask extends DefaultTask {
         if (libraryName == null || libraryName.isBlank()) {
             libraryName = licenseKey
         }
-        if (rootNode.licenses.license.size() > 1) {
-            rootNode.licenses.license.each { license ->
+        if (licensesNode.license.size() > 1) {
+            licensesNode.license.each { license ->
                 String licenseName = license.name
                 String licenseUrl = license.url
                 appendDependency(
@@ -352,9 +358,70 @@ abstract class LicensesTask extends DefaultTask {
                         licenseUrl.getBytes(UTF_8))
             }
         } else {
-            String nodeUrl = rootNode.licenses.license.url
+            String nodeUrl = licensesNode.license.url
             appendDependency(new Dependency(licenseKey, libraryName), nodeUrl.getBytes(UTF_8))
         }
+    }
+
+    @PackageScope
+    static List<String> findParentCoordsIfNoLicenses(File pomFile) {
+        if (pomFile == null || !pomFile.exists()) {
+            return null
+        }
+        try {
+            def rootNode = new XmlSlurper().parse(pomFile)
+            return hasLicenses(rootNode) ? null : extractParentCoords(rootNode)
+        } catch (Exception e) {
+            logger.debug("Failed to parse POM file $pomFile while inspecting parent coordinates: ${e.message}")
+            return null
+        }
+    }
+
+    private static boolean hasLicenses(Object rootNode) {
+        return rootNode.licenses.license.size() > 0
+    }
+
+    private static List<String> extractParentCoords(Object rootNode) {
+        def parent = rootNode.parent
+        if (parent.size() == 0) {
+            return null
+        }
+        String groupId = parent.groupId.text()?.trim()
+        String artifactId = parent.artifactId.text()?.trim()
+        String version = parent.version.text()?.trim()
+        if (!groupId || !artifactId || !version) {
+            return null
+        }
+        return [groupId, artifactId, version]
+    }
+
+    private static Object findLicensesNode(Object rootNode, Map<String, File> pomMap) {
+        def current = rootNode
+        Set<String> visited = [] as Set
+        while (current != null) {
+            if (hasLicenses(current)) {
+                return current.licenses
+            }
+            List<String> parentCoords = extractParentCoords(current)
+            if (parentCoords == null) {
+                return null
+            }
+            String parentGav = "${parentCoords[0]}:${parentCoords[1]}:${parentCoords[2]}".toString()
+            if (!visited.add(parentGav)) {
+                return null
+            }
+            File parentPom = pomMap.get(parentGav)
+            if (parentPom == null || !parentPom.exists()) {
+                return null
+            }
+            try {
+                current = new XmlSlurper().parse(parentPom)
+            } catch (Exception e) {
+                logger.warn("Failed to parse parent POM file $parentPom: ${e.message}")
+                return null
+            }
+        }
+        return null
     }
 
     protected void appendDependency(String key, byte[] license) {
