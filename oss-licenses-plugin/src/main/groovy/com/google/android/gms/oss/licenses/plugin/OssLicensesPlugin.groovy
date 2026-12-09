@@ -22,7 +22,10 @@ import com.android.build.api.variant.ApplicationVariant
 import com.android.build.gradle.AppPlugin
 import org.gradle.api.Plugin
 import org.gradle.api.Project
+import org.gradle.api.artifacts.component.ComponentIdentifier
 import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+import org.gradle.api.artifacts.dsl.DependencyHandler
+import org.gradle.api.artifacts.query.ArtifactResolutionQuery
 import org.gradle.api.artifacts.result.ResolvedArtifactResult
 import org.gradle.api.file.Directory
 import org.gradle.api.provider.Provider
@@ -161,21 +164,66 @@ class OssLicensesPlugin implements Plugin<Project> {
                 // Debug variants have no external dependencies (AGP doesn't provide the
                 // dependency report), so the artifact set is empty and we return early.
                 if (componentIds.isEmpty()) return [:]
-                depHandler.createArtifactResolutionQuery()
-                        .forComponents(componentIds)
-                        .withArtifacts(MavenModule, MavenPomArtifact)
-                        .execute()
-                        .resolvedComponents
-                        .collectEntries { component ->
-                            def pom = component.getArtifacts(MavenPomArtifact)
-                                    .find { it instanceof ResolvedArtifactResult }
-                            def id = component.id
-                            def key = "${id.group}:${id.module}:${id.version}".toString()
-                            pom ? [(key): pom.file] : [:]
-                        }
+                resolvePomFilesWithParents(depHandler, componentIds)
             })
         }
         project.logger.debug("Registered task ${licenseTask.name}")
         variant.sources.res.addGeneratedSourceDirectory(licenseTask, LicensesTask::getGeneratedDirectory)
+    }
+
+    private static Map<String, File> resolvePomFilesWithParents(
+            DependencyHandler depHandler,
+            Collection<ComponentIdentifier> initialComponentIds
+    ) {
+        Map<String, File> pomFiles = [:]
+        Set<String> queriedGavs = [] as Set
+
+        Map<String, File> newlyResolved = resolvePomBatch(
+                depHandler.createArtifactResolutionQuery().forComponents(initialComponentIds)
+        )
+        pomFiles.putAll(newlyResolved)
+        initialComponentIds.each { id ->
+            if (id instanceof ModuleComponentIdentifier) {
+                queriedGavs.add("${id.group}:${id.module}:${id.version}".toString())
+            }
+        }
+
+        while (!newlyResolved.isEmpty()) {
+            List<List<String>> parentsToFetch = []
+            newlyResolved.values().each { File pomFile ->
+                List<String> parentCoords = LicensesTask.findParentCoordsIfNoLicenses(pomFile)
+                if (parentCoords != null) {
+                    String parentGav = "${parentCoords[0]}:${parentCoords[1]}:${parentCoords[2]}".toString()
+                    if (queriedGavs.add(parentGav)) {
+                        parentsToFetch.add(parentCoords)
+                    }
+                }
+            }
+            if (parentsToFetch.isEmpty()) {
+                break
+            }
+            def query = depHandler.createArtifactResolutionQuery()
+            parentsToFetch.each { coords ->
+                query.forModule(coords[0], coords[1], coords[2])
+            }
+            newlyResolved = resolvePomBatch(query)
+            pomFiles.putAll(newlyResolved)
+        }
+
+        return pomFiles
+    }
+
+    private static Map<String, File> resolvePomBatch(ArtifactResolutionQuery query) {
+        return query
+                .withArtifacts(MavenModule, MavenPomArtifact)
+                .execute()
+                .resolvedComponents
+                .collectEntries { component ->
+                    def pom = component.getArtifacts(MavenPomArtifact)
+                            .find { it instanceof ResolvedArtifactResult }
+                    def id = component.id
+                    def key = "${id.group}:${id.module}:${id.version}".toString()
+                    pom ? [(key): pom.file] : [:]
+                }
     }
 }

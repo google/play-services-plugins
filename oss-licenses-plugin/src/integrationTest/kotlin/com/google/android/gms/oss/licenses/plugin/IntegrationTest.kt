@@ -24,6 +24,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.Rule
 import java.io.File
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 abstract class IntegrationTest {
 
@@ -106,7 +108,7 @@ abstract class IntegrationTest {
             pluginManagement {
                 repositories {
                     maven {
-                         url = uri("${System.getProperty("repo_path")}")
+                         url = uri("${System.getProperty("repo_path").replace("\\", "/")}")
                     }
                     google()
                     mavenCentral()
@@ -381,6 +383,170 @@ abstract class IntegrationTest {
             TaskOutcome.FROM_CACHE,
             result2.task(":releaseOssDependencyTask")?.outcome
         )
+    }
+
+    @Test
+    fun testParentPomLicenseInheritance() {
+        val localRepo = tempDirectory.newFolder("parentPomRepo")
+        val group = "com.example.parent"
+        val licenseUrl = "https://www.apache.org/licenses/LICENSE-2.0.txt"
+
+        // Grandparent POM defines the license.
+        publishPomArtifact(
+            repo = localRepo,
+            group = group,
+            name = "root-parent",
+            version = "1.0.0",
+            pomXml = """
+                <project>
+                  <modelVersion>4.0.0</modelVersion>
+                  <groupId>$group</groupId>
+                  <artifactId>root-parent</artifactId>
+                  <version>1.0.0</version>
+                  <packaging>pom</packaging>
+                  <name>Root Parent</name>
+                  <licenses>
+                    <license>
+                      <name>The Apache Software License, Version 2.0</name>
+                      <url>$licenseUrl</url>
+                    </license>
+                  </licenses>
+                </project>
+            """.trimIndent(),
+            withJar = false
+        )
+
+        // Intermediate parent POM has no <licenses> and delegates to root-parent.
+        publishPomArtifact(
+            repo = localRepo,
+            group = group,
+            name = "mid-parent",
+            version = "1.0.0",
+            pomXml = """
+                <project>
+                  <modelVersion>4.0.0</modelVersion>
+                  <parent>
+                    <groupId>$group</groupId>
+                    <artifactId>root-parent</artifactId>
+                    <version>1.0.0</version>
+                  </parent>
+                  <groupId>$group</groupId>
+                  <artifactId>mid-parent</artifactId>
+                  <version>1.0.0</version>
+                  <packaging>pom</packaging>
+                </project>
+            """.trimIndent(),
+            withJar = false
+        )
+
+        // Library inheriting through two parent hops (child -> mid-parent -> root-parent).
+        publishPomArtifact(
+            repo = localRepo,
+            group = group,
+            name = "grandchild-lib",
+            version = "1.0.0",
+            pomXml = """
+                <project>
+                  <modelVersion>4.0.0</modelVersion>
+                  <parent>
+                    <groupId>$group</groupId>
+                    <artifactId>mid-parent</artifactId>
+                    <version>1.0.0</version>
+                  </parent>
+                  <groupId>$group</groupId>
+                  <artifactId>grandchild-lib</artifactId>
+                  <version>1.0.0</version>
+                  <name>Grandchild Library</name>
+                </project>
+            """.trimIndent(),
+            withJar = true
+        )
+
+        // Library inheriting directly from a single parent POM.
+        publishPomArtifact(
+            repo = localRepo,
+            group = group,
+            name = "child-lib",
+            version = "1.0.0",
+            pomXml = """
+                <project>
+                  <modelVersion>4.0.0</modelVersion>
+                  <parent>
+                    <groupId>$group</groupId>
+                    <artifactId>root-parent</artifactId>
+                    <version>1.0.0</version>
+                  </parent>
+                  <groupId>$group</groupId>
+                  <artifactId>child-lib</artifactId>
+                  <version>1.0.0</version>
+                  <name>Child Library</name>
+                </project>
+            """.trimIndent(),
+            withJar = true
+        )
+
+        File(projectDir, "build.gradle").writeText(
+            """
+            plugins {
+                id("com.android.application") version "$agpVersion"
+                id("com.google.android.gms.oss-licenses-plugin") version "${System.getProperty("plugin_version")}"
+            }
+            repositories {
+                maven { url = uri("${localRepo.absolutePath.replace("\\", "/")}") }
+                google()
+                mavenCentral()
+            }
+            android {
+                compileSdkVersion = "android-31"
+                namespace = "com.example.app"
+            }
+            dependencies {
+                implementation("$group:child-lib:1.0.0")
+                implementation("$group:grandchild-lib:1.0.0")
+            }
+        """.trimIndent()
+        )
+
+        val firstResult = createRunner("releaseOssLicensesTask").build()
+        Assert.assertEquals(TaskOutcome.SUCCESS, firstResult.task(":releaseOssLicensesTask")!!.outcome)
+
+        val licensesFile = File(projectDir, "build/generated/res/releaseOssLicensesTask/raw/third_party_licenses")
+        val metadataFile = File(projectDir, "build/generated/res/releaseOssLicensesTask/raw/third_party_license_metadata")
+        Assert.assertEquals(licenseUrl + System.lineSeparator(), licensesFile.readText())
+        val expectedMetadata =
+            "0:${licenseUrl.length} Child Library" + System.lineSeparator() +
+                "0:${licenseUrl.length} Grandchild Library" + System.lineSeparator()
+        Assert.assertEquals(expectedMetadata, metadataFile.readText())
+
+        // Verify configuration cache reuse preserves parent POM resolution after clean.
+        createRunner("clean").build()
+        val cachedResult = createRunner("releaseOssLicensesTask").build()
+        Assert.assertTrue(
+            cachedResult.output.contains("Reusing configuration cache") ||
+                cachedResult.output.contains("Configuration cache entry reused")
+        )
+        Assert.assertEquals(expectedMetadata, metadataFile.readText())
+    }
+
+    private fun publishPomArtifact(
+        repo: File,
+        group: String,
+        name: String,
+        version: String,
+        pomXml: String,
+        withJar: Boolean
+    ) {
+        val groupPath = group.replace(".", "/")
+        val artifactDir = File(repo, "$groupPath/$name/$version")
+        artifactDir.mkdirs()
+        File(artifactDir, "$name-$version.pom").writeText(pomXml)
+        if (withJar) {
+            ZipOutputStream(File(artifactDir, "$name-$version.jar").outputStream()).use { zip ->
+                zip.putNextEntry(ZipEntry("META-INF/MANIFEST.MF"))
+                zip.write("Manifest-Version: 1.0\n".toByteArray())
+                zip.closeEntry()
+            }
+        }
     }
 }
 

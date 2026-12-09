@@ -38,6 +38,7 @@ import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import org.gradle.api.Project;
@@ -719,6 +720,198 @@ public class LicensesTaskTest {
       line = reader.readLine();
     }
     assertEquals(line, LicensesTask.ABSENT_DEPENDENCY_TEXT);
+  }
+
+  @Test
+  public void testAddLicensesFromPom_inheritsFromParent() throws IOException {
+    File parentPom =
+        writePom(
+            "parent.pom",
+            "<project>"
+                + "<name>Parent Name</name>"
+                + "<licenses><license>"
+                + "<name>Apache-2.0</name>"
+                + "<url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>"
+                + "</license></licenses>"
+                + "</project>");
+    File childPom =
+        writePom(
+            "child.pom",
+            "<project>"
+                + "<parent>"
+                + "<groupId>com.example</groupId>"
+                + "<artifactId>foo-parent</artifactId>"
+                + "<version>1.0.0</version>"
+                + "</parent>"
+                + "<name>Foo Library</name>"
+                + "</project>");
+
+    Map<String, File> pomMap =
+        Map.of(
+            "com.example:foo:1.0.0", childPom,
+            "com.example:foo-parent:1.0.0", parentPom);
+
+    licensesTask.initOutputDir();
+    licensesTask.addLicensesFromPom(pomMap, new ArtifactInfo("com.example", "foo", "1.0.0"));
+    licensesTask.writeMetadata();
+
+    String licensesContent = Files.readString(licensesTask.getLicenses().toPath(), UTF_8);
+    String metadataContent = Files.readString(licensesTask.getLicensesMetadata().toPath(), UTF_8);
+    String expectedUrl = "https://www.apache.org/licenses/LICENSE-2.0.txt";
+    assertEquals(expectedUrl + LINE_BREAK, licensesContent);
+    assertEquals("0:" + expectedUrl.length() + " Foo Library" + LINE_BREAK, metadataContent);
+  }
+
+  @Test
+  public void testAddLicensesFromPom_inheritsFromGrandparent() throws IOException {
+    File grandparentPom =
+        writePom(
+            "grandparent.pom",
+            "<project>"
+                + "<name>Grandparent Name</name>"
+                + "<licenses><license>"
+                + "<name>Apache-2.0</name>"
+                + "<url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>"
+                + "</license></licenses>"
+                + "</project>");
+    File parentPom =
+        writePom(
+            "parent.pom",
+            "<project>"
+                + "<parent>"
+                + "<groupId>com.example</groupId>"
+                + "<artifactId>root-parent</artifactId>"
+                + "<version>2.0.0</version>"
+                + "</parent>"
+                + "</project>");
+    File childPom =
+        writePom(
+            "child.pom",
+            "<project>"
+                + "<parent>"
+                + "<groupId>com.example</groupId>"
+                + "<artifactId>mid-parent</artifactId>"
+                + "<version>1.0.0</version>"
+                + "</parent>"
+                + "<name>Bar Library</name>"
+                + "</project>");
+
+    Map<String, File> pomMap =
+        Map.of(
+            "com.example:bar:1.0.0", childPom,
+            "com.example:mid-parent:1.0.0", parentPom,
+            "com.example:root-parent:2.0.0", grandparentPom);
+
+    licensesTask.initOutputDir();
+    licensesTask.addLicensesFromPom(pomMap, new ArtifactInfo("com.example", "bar", "1.0.0"));
+    licensesTask.writeMetadata();
+
+    String licensesContent = Files.readString(licensesTask.getLicenses().toPath(), UTF_8);
+    String metadataContent = Files.readString(licensesTask.getLicensesMetadata().toPath(), UTF_8);
+    String expectedUrl = "https://www.apache.org/licenses/LICENSE-2.0.txt";
+    assertEquals(expectedUrl + LINE_BREAK, licensesContent);
+    assertEquals("0:" + expectedUrl.length() + " Bar Library" + LINE_BREAK, metadataContent);
+  }
+
+  @Test
+  public void testAddLicensesFromPom_childLicenseOverridesParent() throws IOException {
+    File parentPom =
+        writePom(
+            "parent.pom",
+            "<project>"
+                + "<licenses><license>"
+                + "<name>Apache-2.0</name>"
+                + "<url>https://www.apache.org/licenses/LICENSE-2.0.txt</url>"
+                + "</license></licenses>"
+                + "</project>");
+    File childPom =
+        writePom(
+            "child.pom",
+            "<project>"
+                + "<parent>"
+                + "<groupId>com.example</groupId>"
+                + "<artifactId>baz-parent</artifactId>"
+                + "<version>1.0.0</version>"
+                + "</parent>"
+                + "<name>Baz Library</name>"
+                + "<licenses><license>"
+                + "<name>MIT</name>"
+                + "<url>https://opensource.org/licenses/MIT</url>"
+                + "</license></licenses>"
+                + "</project>");
+
+    Map<String, File> pomMap =
+        Map.of(
+            "com.example:baz:1.0.0", childPom,
+            "com.example:baz-parent:1.0.0", parentPom);
+
+    licensesTask.initOutputDir();
+    licensesTask.addLicensesFromPom(pomMap, new ArtifactInfo("com.example", "baz", "1.0.0"));
+
+    String licensesContent = Files.readString(licensesTask.getLicenses().toPath(), UTF_8);
+    assertEquals("https://opensource.org/licenses/MIT" + LINE_BREAK, licensesContent);
+  }
+
+  @Test
+  public void testAddLicensesFromPom_missingParentIsSkipped() throws IOException {
+    File childPom =
+        writePom(
+            "child.pom",
+            "<project>"
+                + "<parent>"
+                + "<groupId>com.example</groupId>"
+                + "<artifactId>missing-parent</artifactId>"
+                + "<version>1.0.0</version>"
+                + "</parent>"
+                + "<name>Orphan Library</name>"
+                + "</project>");
+
+    Map<String, File> pomMap = Map.of("com.example:orphan:1.0.0", childPom);
+
+    licensesTask.initOutputDir();
+    licensesTask.addLicensesFromPom(pomMap, new ArtifactInfo("com.example", "orphan", "1.0.0"));
+
+    assertTrue(licensesTask.licensesMap.isEmpty());
+  }
+
+  @Test
+  public void testAddLicensesFromPom_cyclicParentTerminates() throws IOException {
+    File pomA =
+        writePom(
+            "a.pom",
+            "<project>"
+                + "<parent>"
+                + "<groupId>com.example</groupId>"
+                + "<artifactId>b</artifactId>"
+                + "<version>1.0.0</version>"
+                + "</parent>"
+                + "</project>");
+    File pomB =
+        writePom(
+            "b.pom",
+            "<project>"
+                + "<parent>"
+                + "<groupId>com.example</groupId>"
+                + "<artifactId>a</artifactId>"
+                + "<version>1.0.0</version>"
+                + "</parent>"
+                + "</project>");
+
+    Map<String, File> pomMap =
+        Map.of(
+            "com.example:a:1.0.0", pomA,
+            "com.example:b:1.0.0", pomB);
+
+    licensesTask.initOutputDir();
+    licensesTask.addLicensesFromPom(pomMap, new ArtifactInfo("com.example", "a", "1.0.0"));
+
+    assertTrue(licensesTask.licensesMap.isEmpty());
+  }
+
+  private File writePom(String fileName, String xml) throws IOException {
+    File file = temporaryFolder.newFile(fileName);
+    Files.writeString(file.toPath(), xml, UTF_8);
+    return file;
   }
 
 }
