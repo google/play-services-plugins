@@ -10,13 +10,13 @@ For Google Play services dependencies, the license info is gathered from
 third_party_licenses.json and third_party_licenses.txt files in the distributed
 .aar.
 
-The plugin will generate two text files based on the gathered licenses info:
+If two embedded notices have the same name but different license texts, the plugin keeps both.
+Identical texts are stored only once, even when multiple names reference them.
 
-  * third_party_licenses
-  * third_party_licenses_metadata
+The plugin registers two raw resources for the `play-services-oss-licenses` library.
 
-and registers them as raw resources so that it can be consumed by the
-play-services-oss-licenses library.
+  * `third_party_licenses` contains the license texts.
+  * `third_party_license_metadata` lists each name and the byte offset and length of its text.
 
 For detailed instructions on how to add the plugin to your project, configure dependencies, and display license information using the SDK, please refer to the official documentation:
 
