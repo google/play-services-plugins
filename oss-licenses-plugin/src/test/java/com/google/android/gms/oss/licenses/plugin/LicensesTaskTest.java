@@ -38,6 +38,8 @@ import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.List;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 import org.gradle.api.Project;
@@ -295,9 +297,6 @@ public class LicensesTaskTest {
     String content = new String(Files.readAllBytes(licensesTask.getLicenses().toPath()), UTF_8);
     String expected = "safeparcel" + LINE_BREAK + "JSR 305" + LINE_BREAK;
     assertEquals(expected, content);
-    assertThat(licensesTask.embeddedLicenses.size(), is(2));
-    assertTrue(licensesTask.embeddedLicenses.contains("safeparcel"));
-    assertTrue(licensesTask.embeddedLicenses.contains("JSR 305"));
     assertThat(licensesTask.licensesMap.size(), is(2));
     assertTrue(licensesTask.licensesMap.containsKey("safeparcel"));
     assertTrue(licensesTask.licensesMap.containsKey("JSR 305"));
@@ -320,9 +319,9 @@ public class LicensesTaskTest {
     String content = new String(Files.readAllBytes(licensesTask.getLicenses().toPath()), UTF_8);
     String expected = "safeparcel" + LINE_BREAK + "JSR 305" + LINE_BREAK;
     assertEquals(expected, content);
-    assertThat(licensesTask.embeddedLicenses.size(), is(2));
-    assertTrue(licensesTask.embeddedLicenses.contains("safeparcel"));
-    assertTrue(licensesTask.embeddedLicenses.contains("JSR 305"));
+    assertThat(licensesTask.licensesMap.size(), is(2));
+    assertTrue(licensesTask.licensesMap.containsKey("safeparcel"));
+    assertTrue(licensesTask.licensesMap.containsKey("JSR 305"));
   }
 
   // Verifies that the plugin successfully extracts and aggregates multiple distinct namespaced license
@@ -343,9 +342,9 @@ public class LicensesTaskTest {
     String content = new String(Files.readAllBytes(licensesTask.getLicenses().toPath()), UTF_8);
     String expected = "safeparcel" + LINE_BREAK + "JSR 305" + LINE_BREAK;
     assertEquals(expected, content);
-    assertThat(licensesTask.embeddedLicenses.size(), is(2));
-    assertTrue(licensesTask.embeddedLicenses.contains("safeparcel"));
-    assertTrue(licensesTask.embeddedLicenses.contains("JSR 305"));
+    assertThat(licensesTask.licensesMap.size(), is(2));
+    assertTrue(licensesTask.licensesMap.containsKey("safeparcel"));
+    assertTrue(licensesTask.licensesMap.containsKey("JSR 305"));
   }
 
   @Test
@@ -367,12 +366,54 @@ public class LicensesTaskTest {
     String content = new String(Files.readAllBytes(licensesTask.getLicenses().toPath()), UTF_8);
     String expected = "safeparcel" + LINE_BREAK + "JSR 305" + LINE_BREAK;
     assertEquals(expected, content);
-    assertThat(licensesTask.embeddedLicenses.size(), is(2));
-    assertTrue(licensesTask.embeddedLicenses.contains("safeparcel"));
-    assertTrue(licensesTask.embeddedLicenses.contains("JSR 305"));
     assertThat(licensesTask.licensesMap.size(), is(2));
     assertTrue(licensesTask.licensesMap.containsKey("safeparcel"));
     assertTrue(licensesTask.licensesMap.containsKey("JSR 305"));
+  }
+
+  @Test
+  public void testAddEmbeddedLicenses_sameNameDifferentTexts() throws IOException {
+    File first = temporaryFolder.newFile("first.aar");
+    File second = temporaryFolder.newFile("second.aar");
+    File other = temporaryFolder.newFile("other.aar");
+    String shared = "{\"Shared\": {\"start\": 0, \"length\": 6}}";
+    writeLicenseZip(first, shared, "© One");
+    writeLicenseZip(second, shared, "© Two");
+    writeLicenseZip(other, "{\"Other\": {\"start\": 0, \"length\": 6}}", "© One");
+
+    licensesTask.initOutputDir();
+    licensesTask.addEmbeddedLicenses(first);
+    licensesTask.addEmbeddedLicenses(second);
+    licensesTask.addEmbeddedLicenses(first);
+    licensesTask.addEmbeddedLicenses(other);
+    licensesTask.writeMetadata();
+
+    // Keep both texts for Shared, but store the text shared with Other only once.
+    assertEquals(
+        "© One" + LINE_BREAK + "© Two" + LINE_BREAK,
+        Files.readString(licensesTask.getLicenses().toPath(), UTF_8));
+    int secondOffset = "© One".getBytes(UTF_8).length + LINE_BREAK.getBytes(UTF_8).length;
+    assertEquals(
+        List.of("0:6 Shared", secondOffset + ":6 Shared", "0:6 Other"),
+        Files.readAllLines(licensesTask.getLicensesMetadata().toPath(), UTF_8));
+  }
+
+  @Test
+  public void testEmbeddedLicenseDoesNotHidePomWithMatchingCoordinate() throws IOException {
+    File embedded = temporaryFolder.newFile("embedded.aar");
+    writeLicenseZip(embedded, "{\"groupA:deps1\": {\"start\": 0, \"length\": 4}}");
+    File pom = getResourceFile("dependencies/groupA/deps1.pom");
+
+    licensesTask.initOutputDir();
+    licensesTask.addEmbeddedLicenses(embedded);
+    licensesTask.addLicensesFromPom(pom, "groupA", "deps1");
+    licensesTask.addLicensesFromPom(pom, "groupA", "deps1");
+    licensesTask.writeMetadata();
+
+    List<String> rows = Files.readAllLines(licensesTask.getLicensesMetadata().toPath(), UTF_8);
+    assertEquals(2, rows.size());
+    assertTrue(rows.get(0).endsWith(" groupA:deps1"));
+    assertTrue(rows.get(1).endsWith(" groupA deps1"));
   }
 
   @Test
@@ -507,8 +548,8 @@ public class LicensesTaskTest {
   public void testWriteMetadata() throws IOException {
     LicensesTask.Dependency dep1 = new LicensesTask.Dependency("test:foo", "Dependency 1");
     LicensesTask.Dependency dep2 = new LicensesTask.Dependency("test:bar", "Dependency 2");
-    licensesTask.licensesMap.put(dep1.getKey(), dep1.buildLicensesMetadata("0:4"));
-    licensesTask.licensesMap.put(dep2.getKey(), dep2.buildLicensesMetadata("6:10"));
+    licensesTask.licensesMap.put(dep1.getKey(), Set.of(dep1.buildLicensesMetadata("0:4")));
+    licensesTask.licensesMap.put(dep2.getKey(), Set.of(dep2.buildLicensesMetadata("6:10")));
 
     licensesTask.initOutputDir();
     licensesTask.writeMetadata();
@@ -596,8 +637,6 @@ public class LicensesTaskTest {
     licensesTask.initOutputDir();
     licensesTask.addEmbeddedLicenses(artifactFile);
 
-    assertThat(licensesTask.embeddedLicenses.size(), is(1));
-    assertTrue(licensesTask.embeddedLicenses.contains("foo bar"));
     assertThat(licensesTask.licensesMap.size(), is(1));
     assertTrue(licensesTask.licensesMap.containsKey("foo bar"));
   }
@@ -613,14 +652,12 @@ public class LicensesTaskTest {
     licensesTask.initOutputDir();
     licensesTask.addEmbeddedLicenses(artifactFile);
 
-    assertThat(licensesTask.embeddedLicenses.size(), is(1));
-    assertTrue(licensesTask.embeddedLicenses.contains("valid"));
     assertThat(licensesTask.licensesMap.size(), is(1));
     assertTrue(licensesTask.licensesMap.containsKey("valid"));
   }
 
   // Negative start or length in third_party_licenses.json must be skipped without aborting the
-  // build or polluting embeddedLicenses.
+  // build or adding a metadata record.
   @Test
   public void testAddEmbeddedLicenses_negativeBoundsIsSkippedNotFatal() throws IOException {
     File artifactFile = temporaryFolder.newFile("negative-bounds.aar");
@@ -633,8 +670,6 @@ public class LicensesTaskTest {
     licensesTask.initOutputDir();
     licensesTask.addEmbeddedLicenses(artifactFile);
 
-    assertThat(licensesTask.embeddedLicenses.size(), is(1));
-    assertTrue(licensesTask.embeddedLicenses.contains("valid"));
     assertThat(licensesTask.licensesMap.size(), is(1));
     assertTrue(licensesTask.licensesMap.containsKey("valid"));
   }
@@ -652,8 +687,6 @@ public class LicensesTaskTest {
     licensesTask.initOutputDir();
     licensesTask.addEmbeddedLicenses(artifactFile);
 
-    assertThat(licensesTask.embeddedLicenses.size(), is(1));
-    assertTrue(licensesTask.embeddedLicenses.contains("valid"));
     assertThat(licensesTask.licensesMap.size(), is(1));
     assertTrue(licensesTask.licensesMap.containsKey("valid"));
   }
@@ -667,19 +700,23 @@ public class LicensesTaskTest {
     licensesTask.initOutputDir();
     licensesTask.addEmbeddedLicenses(artifactFile);
 
-    assertTrue(licensesTask.embeddedLicenses.isEmpty());
     assertTrue(licensesTask.licensesMap.isEmpty());
   }
 
   /** Writes a minimal AAR containing the given {@code third_party_licenses.json} content. */
   private void writeLicenseZip(File artifactFile, String jsonContent) throws IOException {
+    writeLicenseZip(artifactFile, jsonContent, "test");
+  }
+
+  private void writeLicenseZip(File artifactFile, String jsonContent, String licenseText)
+      throws IOException {
     try (ZipOutputStream output = new ZipOutputStream(new FileOutputStream(artifactFile))) {
       output.putNextEntry(new ZipEntry("third_party_licenses.json"));
       output.write(jsonContent.getBytes(UTF_8));
       output.closeEntry();
 
       output.putNextEntry(new ZipEntry("third_party_licenses.txt"));
-      output.write("test".getBytes(UTF_8));
+      output.write(licenseText.getBytes(UTF_8));
       output.closeEntry();
     }
   }

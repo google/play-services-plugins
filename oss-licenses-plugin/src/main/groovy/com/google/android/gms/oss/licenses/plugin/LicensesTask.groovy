@@ -53,8 +53,10 @@ abstract class LicensesTask extends DefaultTask {
     private static final logger = LoggerFactory.getLogger(LicensesTask.class)
 
     protected int start = 0
-    protected Set<String> embeddedLicenses = []
-    protected Map<String, String> licensesMap = [:]
+    // POM coordinates identify dependencies independently of embedded notice names.
+    protected Set<String> dependencyKeys = []
+    // Embedded notices can share a name but refer to different text ranges.
+    protected Map<String, Set<String>> licensesMap = [:]
     protected Map<String, String> licenseOffsets = [:]
     protected static final String ABSENT_DEPENDENCY_KEY = "Debug License Info"
     protected static final String ABSENT_DEPENDENCY_TEXT = ("Licenses are " +
@@ -253,16 +255,9 @@ abstract class LicensesTask extends DefaultTask {
                 int lengthValue = entry.value.length
                 Dependency dependency = new Dependency(key, key)
 
-                if (!embeddedLicenses.contains(dependency.key)) {
-                    licensesZip.getInputStream(txtFile).withCloseable {
-                        byte[] content = getBytesFromInputStream(
-                                it,
-                                startValue,
-                                lengthValue)
-                        embeddedLicenses.add(dependency.key)
-                        appendDependency(dependency, content)
-                    }
-                }
+                byte[] content = getBytesFromInputStream(
+                        licensesZip.getInputStream(txtFile), startValue, lengthValue)
+                appendNotice(dependency, content)
             } catch (RuntimeException e) {
                 logger.warn("Skipping malformed license entry in ${jsonFile.name}: ${e.message}")
             }
@@ -362,11 +357,13 @@ abstract class LicensesTask extends DefaultTask {
     }
 
     protected void appendDependency(Dependency dependency, byte[] license) {
-        String licenseText = new String(license, UTF_8)
-        if (licensesMap.containsKey(dependency.key)) {
-            return
+        if (dependencyKeys.add(dependency.key)) {
+            appendNotice(dependency, license)
         }
+    }
 
+    protected void appendNotice(Dependency dependency, byte[] license) {
+        String licenseText = new String(license, UTF_8)
         String offsets
         if (licenseOffsets.containsKey(licenseText)) {
             offsets = licenseOffsets.get(licenseText)
@@ -376,7 +373,8 @@ abstract class LicensesTask extends DefaultTask {
             appendLicenseContent(license)
             appendLicenseContent(LINE_SEPARATOR)
         }
-        licensesMap.put(dependency.key, dependency.buildLicensesMetadata(offsets))
+        licensesMap.computeIfAbsent(dependency.key) { new LinkedHashSet<String>() }
+                .add(dependency.buildLicensesMetadata(offsets))
     }
 
     protected void appendLicenseContent(byte[] content) {
@@ -385,9 +383,11 @@ abstract class LicensesTask extends DefaultTask {
     }
 
     protected void writeMetadata() {
-        for (entry in licensesMap) {
-            licensesMetadata.append(entry.value, UTF_8)
-            licensesMetadata.append(LINE_SEPARATOR)
+        for (records in licensesMap.values()) {
+            for (record in records) {
+                licensesMetadata.append(record, UTF_8)
+                licensesMetadata.append(LINE_SEPARATOR)
+            }
         }
     }
 
